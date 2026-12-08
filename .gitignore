@@ -1,0 +1,5 @@
+# Reference datasets hold SWAT+ INPUTS only. Ignore model output
+# written when a dataset is run in place.
+**/*.txt
+**/*.csv
+**/*.out
