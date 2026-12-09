@@ -272,6 +272,38 @@ def run_header(runs):
     return "".join(f"<th>{esc(r['release'])}<br>{esc(r['compiler'])}</th>" for r in runs)
 
 
+def aa_row(cat, var, runs_ok, sdata, ref):
+    """Table row of average-annual values; each value after the reference
+    run shows its % difference from it, highlighted above DIFF_WARN."""
+    unit = next((sdata[r["id"]][(cat, var)].get("unit", "") for r in runs_ok
+                 if (cat, var) in sdata[r["id"]]), "")
+    refv = sdata[ref["id"]].get((cat, var), {}).get("aa")
+    cells = []
+    for r in runs_ok:
+        v = sdata[r["id"]].get((cat, var), {}).get("aa")
+        cls, note = "", ""
+        if r is not ref and v is not None and refv is not None:
+            if refv != 0:
+                d = 100.0 * (v - refv) / abs(refv)
+                note = f"<span class=diff>{d:+.1f}%</span>"
+            else:
+                d = 0.0 if v == 0 else float("inf")
+                note = "<span class=diff>±0</span>" if v == 0 else "<span class=diff>new ≠0</span>"
+            if abs(d) > 10 * DIFF_WARN:
+                cls = " class=d-bad"
+            elif abs(d) > DIFF_WARN:
+                cls = " class=d-warn"
+        cells.append(f"<td{cls}>{fmt(v)}{note}</td>")
+    return (f"<tr><td class=l>{esc(var)}</td><td class=l>{esc(unit)}</td>"
+            + "".join(cells) + "</tr>")
+
+
+def diff_note(ref):
+    return (f"The small number under each value is the difference from the newest "
+            f"successful run ({esc(ref['release'])} {esc(ref['compiler'])}); differences "
+            f"above {DIFF_WARN:g}% are highlighted yellow, above {10 * DIFF_WARN:g}% red.")
+
+
 def scenario_page(sc, runs, sdata, smeta, releases, site):
     runs_ok = [r for r in runs if smeta.get(r["id"], {}).get("status") == "ok"]
     ref = runs_ok[0] if runs_ok else None
@@ -298,9 +330,7 @@ def scenario_page(sc, runs, sdata, smeta, releases, site):
         b.append("<p class=bad>No run of this scenario finished, so there are no statistics.</p>")
         return page(f"SWAT+ tests: {sc}", "".join(b))
 
-    b.append(f"<p class=muted>Average-annual values. The small number under each value is the "
-             f"difference from the newest successful run ({esc(ref['release'])} "
-             f"{esc(ref['compiler'])}); differences above {DIFF_WARN:g}% are highlighted. "
+    b.append(f"<p class=muted>Average-annual values. {diff_note(ref)} "
              f"Solid lines and plain bars are GNU builds, dashed lines and hatched bars Intel (ifx). "
              f"The y axes of the bar charts are zoomed to the range of the values and "
              f"do not start at zero.</p>")
@@ -314,27 +344,7 @@ def scenario_page(sc, runs, sdata, smeta, releases, site):
         b.append("<div class=scroll><table><tr><th class=l>Variable</th><th class=l>Unit</th>"
                  + run_header(runs_ok) + "</tr>")
         for var in variables:
-            unit = next((sdata[r["id"]][(cat, var)].get("unit", "") for r in runs_ok
-                         if (cat, var) in sdata[r["id"]]), "")
-            refv = sdata[ref["id"]].get((cat, var), {}).get("aa")
-            cells = []
-            for r in runs_ok:
-                v = sdata[r["id"]].get((cat, var), {}).get("aa")
-                cls, note = "", ""
-                if r is not ref and v is not None and refv is not None:
-                    if refv != 0:
-                        d = 100.0 * (v - refv) / abs(refv)
-                        note = f"<span class=diff>{d:+.1f}%</span>"
-                    else:
-                        d = 0.0 if v == 0 else float("inf")
-                        note = "<span class=diff>±0</span>" if v == 0 else "<span class=diff>new ≠0</span>"
-                    if abs(d) > 10 * DIFF_WARN:
-                        cls = " class=d-bad"
-                    elif abs(d) > DIFF_WARN:
-                        cls = " class=d-warn"
-                cells.append(f"<td{cls}>{fmt(v)}{note}</td>")
-            b.append(f"<tr><td class=l>{esc(var)}</td><td class=l>{esc(unit)}</td>"
-                     + "".join(cells) + "</tr>")
+            b.append(aa_row(cat, var, runs_ok, sdata, ref))
         b.append("</table></div>")
 
         zero = [v for v in variables if not nonzero(cat, v, runs_ok, sdata)]
@@ -412,15 +422,13 @@ def main():
         ok = [r for r in runs if meta[sc].get(r["id"], {}).get("status") == "ok"]
         if not ok:
             continue
-        b.append(f"<h3><a href='{esc(sc)}.html'>{esc(sc)}</a></h3><div class=scroll><table>"
+        b.append(f"<h3><a href='{esc(sc)}.html'>{esc(sc)}</a></h3>"
+                 f"<p class=muted style='font-size:13px'>{diff_note(ok[0])}</p>"
+                 "<div class=scroll><table>"
                  "<tr><th class=l>Variable</th><th class=l>Unit</th>" + run_header(ok) + "</tr>")
         for cat, var in keys:
-            ms = [data[sc][r["id"]].get((cat, var), {}) for r in ok]
-            if not any("aa" in m for m in ms):
-                continue
-            unit = next((m["unit"] for m in ms if "unit" in m), "")
-            b.append(f"<tr><td class=l>{esc(var)}</td><td class=l>{esc(unit)}</td>"
-                     + "".join(f"<td>{fmt(m.get('aa'))}</td>" for m in ms) + "</tr>")
+            if any("aa" in data[sc][r["id"]].get((cat, var), {}) for r in ok):
+                b.append(aa_row(cat, var, ok, data[sc], ok[0]))
         b.append("</table></div>")
 
     b.append("<h2>Data</h2><p><a href='data/metrics.csv'>metrics.csv</a> (all yearly and "
