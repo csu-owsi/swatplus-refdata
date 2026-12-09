@@ -119,20 +119,54 @@ def nonzero(cat, var, runs_ok, sdata):
     return False
 
 
+LEGEND_ENTRY_IN = 2.1      # approximate width of one legend entry (inches)
+
+
+def add_legend(fig, handles, labels=None):
+    """Legend below the plots, wrapped to the figure width."""
+    if not handles:
+        return
+    width = fig.get_size_inches()[0]
+    ncol = max(1, min(len(handles), int(width // LEGEND_ENTRY_IN)))
+    kw = {"loc": "outside lower center", "ncol": ncol, "fontsize": 8, "frameon": False}
+    if labels is None:
+        fig.legend(handles=handles, **kw)
+    else:
+        fig.legend(handles, labels, **kw)
+
+
+def save(fig, path):
+    # bbox_inches="tight" grows the image to include everything drawn,
+    # so legends and titles are never clipped
+    fig.savefig(path, dpi=110, bbox_inches="tight", pad_inches=0.15)
+    plt.close(fig)
+
+
 def bar_legend(fig, runs_ok, releases):
     from matplotlib.patches import Patch
     handles = [Patch(facecolor=style_of(r, releases)["color"], edgecolor="white",
                      hatch="" if r["compiler"] == "gnu" else "//",
                      label=style_of(r, releases)["label"]) for r in runs_ok]
-    fig.legend(handles=handles, loc="outside lower center",
-               ncol=min(len(handles), 5), fontsize=8, frameon=False)
+    add_legend(fig, handles)
+
+
+def value_limits(vals):
+    """y-axis range around the values (not from zero), so that small
+    differences between runs are visible."""
+    lo, hi = min(vals), max(vals)
+    span = hi - lo
+    pad = span * 0.3 if span > 0 else (abs(hi) * 0.02 or 1.0)
+    ymin, ymax = lo - pad, hi + pad
+    if lo >= 0 and ymin < 0:          # don't go below zero for positive data
+        ymin = 0.0
+    return ymin, ymax
 
 
 def plot_series(path, cat, variables, runs_ok, sdata, releases):
     n = len(variables)
     cols = 2 if n > 1 else 1
     rows = (n + cols - 1) // cols
-    fig, axes = plt.subplots(rows, cols, figsize=(6.2 * cols, 2.7 * rows),
+    fig, axes = plt.subplots(rows, cols, figsize=(max(6.2 * cols, 8.5), 2.7 * rows),
                              squeeze=False, constrained_layout=True)
     for k, var in enumerate(variables):
         ax = axes[k // cols][k % cols]
@@ -153,11 +187,8 @@ def plot_series(path, cat, variables, runs_ok, sdata, releases):
     for k in range(n, rows * cols):
         axes[k // cols][k % cols].axis("off")
     handles, labels = axes[0][0].get_legend_handles_labels()
-    if handles:
-        fig.legend(handles, labels, loc="outside lower center",
-                   ncol=min(len(labels), 5), fontsize=8, frameon=False)
-    fig.savefig(path, dpi=110)
-    plt.close(fig)
+    add_legend(fig, handles, labels)
+    save(fig, path)
 
 
 def plot_aa_bars(path, cat, variables, runs_ok, sdata, releases):
@@ -165,7 +196,7 @@ def plot_aa_bars(path, cat, variables, runs_ok, sdata, releases):
     n = len(variables)
     cols = min(4, n)
     rows = (n + cols - 1) // cols
-    fig, axes = plt.subplots(rows, cols, figsize=(3.3 * cols, 2.4 * rows),
+    fig, axes = plt.subplots(rows, cols, figsize=(max(3.3 * cols, 8.5), 2.4 * rows),
                              squeeze=False, constrained_layout=True)
     for k, var in enumerate(variables):
         ax = axes[k // cols][k % cols]
@@ -180,6 +211,7 @@ def plot_aa_bars(path, cat, variables, runs_ok, sdata, releases):
         for b, h in zip(bars, hatches):
             b.set_hatch(h)
             b.set_edgecolor("white")
+        ax.set_ylim(*value_limits(vals))
         ax.set_title(f"{var} [{unit}]", fontsize=9, loc="left")
         ax.set_xticks([])
         ax.tick_params(labelsize=7)
@@ -187,16 +219,13 @@ def plot_aa_bars(path, cat, variables, runs_ok, sdata, releases):
     for k in range(n, rows * cols):
         axes[k // cols][k % cols].axis("off")
     bar_legend(fig, runs_ok, releases)
-    fig.savefig(path, dpi=110)
-    plt.close(fig)
+    save(fig, path)
 
 
 CSS = """
 :root{--bg:#fff;--fg:#1d2329;--muted:#5f6b76;--line:#dde3e8;--head:#f3f6f8;
 --ok:#1a7f37;--bad:#cf222e;--warn:#9a6700;--warnbg:#fff8c5;--badbg:#ffebe9;--link:#0969da}
-@media (prefers-color-scheme:dark){:root{--bg:#0d1117;--fg:#e6edf3;--muted:#8d96a0;
---line:#30363d;--head:#161b22;--ok:#3fb950;--bad:#f85149;--warn:#d29922;
---warnbg:#3b2e0a;--badbg:#3d1416;--link:#4493f8}img{background:#fff;border-radius:4px}}
+html{color-scheme:light}
 body{margin:0;background:var(--bg);color:var(--fg);
 font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
 main{max-width:1200px;margin:0 auto;padding:24px 16px 64px}
@@ -272,7 +301,9 @@ def scenario_page(sc, runs, sdata, smeta, releases, site):
     b.append(f"<p class=muted>Average-annual values. The small number under each value is the "
              f"difference from the newest successful run ({esc(ref['release'])} "
              f"{esc(ref['compiler'])}); differences above {DIFF_WARN:g}% are highlighted. "
-             f"Solid lines and plain bars are GNU builds, dashed lines and hatched bars Intel (ifx).</p>")
+             f"Solid lines and plain bars are GNU builds, dashed lines and hatched bars Intel (ifx). "
+             f"The y axes of the bar charts are zoomed to the range of the values and "
+             f"do not start at zero.</p>")
 
     for cat, label in CATEGORIES:
         variables = sorted({v for r in runs_ok for (c, v) in sdata[r["id"]] if c == cat},

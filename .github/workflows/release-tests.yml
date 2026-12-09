@@ -52,7 +52,7 @@ jobs:
           echo "Releases: $tags"
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
           echo "$tags" > releases.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: releases
           path: releases.json
@@ -69,9 +69,9 @@ jobs:
         release: ${{ fromJSON(needs.releases.outputs.tags) }}
         compiler: [gnu, ifx]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -109,7 +109,7 @@ jobs:
           ci/run_release.sh "${{ steps.dl.outputs.exe }}" scenarios \
             "$RUNNER_TEMP/work" "results/${{ matrix.release }}__${{ matrix.compiler }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.dl.outputs.found == 'true'
         with:
           name: results-${{ matrix.release }}__${{ matrix.compiler }}
@@ -129,20 +129,20 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       - name: Install Python packages
         run: pip install matplotlib
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: releases
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: results-*
           path: results
@@ -153,12 +153,12 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: python ci/report.py results releases.json site
 
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
       - name: Deploy to GitHub Pages
         id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
