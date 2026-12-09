@@ -1,0 +1,164 @@
+# Run the last SWAT+ releases against every scenario and publish the
+# results as GitHub Pages.
+#
+# Pages must be set to deploy from GitHub Actions:
+#   Settings > Pages > Build and deployment > Source: GitHub Actions
+
+name: SWAT+ release tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      releases:
+        description: 'Number of most recent releases to test'
+        required: true
+        default: '5'
+  push:
+    branches: [main]
+    paths:
+      - 'scenarios/**'
+      - 'ci/**'
+      - '.github/workflows/release-tests.yml'
+  schedule:
+    - cron: '0 6 * * 1'        # Mondays 06:00 UTC, picks up new releases
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-tests
+  cancel-in-progress: true
+
+env:
+  SWATPLUS_REPO: csu-owsi/swatplus
+
+jobs:
+
+  # The last N releases (newest first) and the build matrix
+  releases:
+    name: Find releases
+    runs-on: ubuntu-latest
+    outputs:
+      tags: ${{ steps.list.outputs.tags }}
+    steps:
+      - name: List releases
+        id: list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.inputs.releases || '5' }}
+        run: |
+          tags=$(gh release list -R "$SWATPLUS_REPO" --limit "$N" \
+                   --exclude-drafts --json tagName --jq '[.[].tagName]')
+          echo "Releases: $tags"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+          echo "$tags" > releases.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: releases
+          path: releases.json
+
+  # One job per release and compiler: run every scenario
+  run:
+    name: ${{ matrix.release }} ${{ matrix.compiler }}
+    needs: releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ${{ fromJSON(needs.releases.outputs.tags) }}
+        compiler: [gnu, ifx]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download ${{ matrix.compiler }} Linux build
+        id: dl
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.release }}
+          COMP: ${{ matrix.compiler }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          if ! gh release download "$TAG" -R "$SWATPLUS_REPO" \
+                 -p "*-${COMP}-lin_x86_64-Rel.zip" -D "$RUNNER_TEMP/bin"; then
+            echo "::warning::$TAG has no $COMP Linux build"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          unzip -o -q "$RUNNER_TEMP"/bin/*.zip -d "$RUNNER_TEMP/bin"
+          rm "$RUNNER_TEMP"/bin/*.zip
+          exe=$(find "$RUNNER_TEMP/bin" -type f -name 'swatplus-*' | head -n 1)
+          echo "exe=$exe" >> "$GITHUB_OUTPUT"
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+      - name: Run scenarios
+        if: steps.dl.outputs.found == 'true'
+        env:
+          TAG: ${{ matrix.release }}
+        run: |
+          # Releases before 61.0.2.106 number CENTURY as carbon = 1; the
+          # scenarios use the current code, carbon = 2.
+          ver=${TAG%%-*}
+          if [ "$(printf '%s\n' "$ver" 61.0.2.106 | sort -V | head -n 1)" != 61.0.2.106 ]; then
+            export CARBON_CODE_MAP="2=1"
+          fi
+          ci/run_release.sh "${{ steps.dl.outputs.exe }}" scenarios \
+            "$RUNNER_TEMP/work" "results/${{ matrix.release }}__${{ matrix.compiler }}"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.dl.outputs.found == 'true'
+        with:
+          name: results-${{ matrix.release }}__${{ matrix.compiler }}
+          path: results/
+          retention-days: 30
+
+  # Build the report and publish it
+  report:
+    name: Report
+    needs: run
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python packages
+        run: pip install matplotlib
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: releases
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: results-*
+          path: results
+          merge-multiple: true
+
+      - name: Build report
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python ci/report.py results releases.json site
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
