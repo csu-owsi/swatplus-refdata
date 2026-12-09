@@ -4,7 +4,7 @@
 # Pages must be set to deploy from GitHub Actions:
 #   Settings > Pages > Build and deployment > Source: GitHub Actions
 
-name: SWAT+ release tests
+name: 'SWAT+ Releases vs. Scenarios Tests'
 
 on:
   workflow_dispatch:

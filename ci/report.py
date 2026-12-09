@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the GitHub Pages report from the per-run results.
 
-Usage: report.py RESULTS_DIR RELEASES_JSON SITE_DIR
+Usage: report.py RESULTS_DIR RELEASES_JSON SITE_DIR [SCENARIOS_DIR]
 
 RESULTS_DIR holds one folder per run, named <release>__<compiler>, each
 with one folder per scenario (metrics.csv, meta.json, run_log_tail.txt).
@@ -15,7 +15,8 @@ import os
 import shutil
 import sys
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import matplotlib
 matplotlib.use("Agg")
@@ -40,6 +41,7 @@ SERIES = {
     "carbon": ["org_soilc", "org_resc", "org_plc"],
 }
 COMPILERS = ["gnu", "ifx"]
+TITLE = "SWAT+ Releases vs. Scenarios Tests"
 DIFF_WARN = 1.0     # percent: highlight differences above this
 COLORS = plt.get_cmap("tab10").colors
 
@@ -239,9 +241,18 @@ th{background:var(--head);font-weight:600}td.l,th.l{text-align:left}
 td.d-warn{background:var(--warnbg)}td.d-bad{background:var(--badbg)}
 .diff{display:block;font-size:11px;color:var(--muted)}
 img{max-width:100%;height:auto}nav a{margin-right:1em}
-nav.jump{position:sticky;top:0;z-index:1;background:var(--bg);padding:6px 0;
-border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:4px 0}
-h2{scroll-margin-top:48px}
+header.bar{position:sticky;top:0;z-index:3;background:var(--bg);
+padding:8px 0 6px;border-bottom:1px solid var(--line)}
+header.bar h1{font-size:1.35rem;margin:0 0 2px}
+nav.jump{display:flex;flex-wrap:wrap;gap:2px 0;font-size:14px}
+h2{scroll-margin-top:96px}
+/* first column(s) stay in place while the rest of a wide table scrolls */
+.s1,.s2{position:sticky;z-index:1;background:var(--bg)}
+th.s1,th.s2{background:var(--head)}
+.s1{left:0;min-width:9.5em;max-width:9.5em;overflow:hidden;text-overflow:ellipsis}
+.s2{left:calc(9.5em + 17px);min-width:4.5em;max-width:4.5em}
+table:not(:has(.s2)) .s1{min-width:0;max-width:none}
+.s2,table:not(:has(.s2)) .s1{box-shadow:inset -1px 0 0 var(--line),2px 0 3px -1px rgba(0,0,0,.12)}
 details pre{font-size:12px;background:var(--head);padding:8px;overflow-x:auto}
 """
 
@@ -297,7 +308,7 @@ def aa_row(cat, var, runs_ok, sdata, ref):
             elif abs(d) > DIFF_WARN:
                 cls = " class=d-warn"
         cells.append(f"<td{cls}>{fmt(v)}{note}</td>")
-    return (f"<tr><td class=l>{esc(var)}</td><td class=l>{esc(unit)}</td>"
+    return (f"<tr><td class='l s1'>{esc(var)}</td><td class='l s2'>{esc(unit)}</td>"
             + "".join(cells) + "</tr>")
 
 
@@ -307,7 +318,84 @@ def diff_note(ref):
             f"above {DIFF_WARN:g}% are highlighted yellow, above {10 * DIFF_WARN:g}% red.")
 
 
-def scenario_page(sc, runs, sdata, smeta, releases, site):
+def _data_rows(path, skip=2):
+    """Token lists of the data rows of a SWAT+ input file (after the title
+    and header lines); rows that don't start with a number are ignored."""
+    rows = []
+    try:
+        with open(path, errors="replace") as f:
+            for k, line in enumerate(f):
+                t = line.split()
+                if k >= skip and t:
+                    try:
+                        float(t[0])
+                    except ValueError:
+                        continue
+                    rows.append(t)
+    except OSError:
+        pass
+    return rows
+
+
+def _day_to_date(year, jday, end):
+    from datetime import date, timedelta
+    if jday == 0:                      # 0 = whole year
+        return date(year, 12, 31) if end else date(year, 1, 1)
+    return date(year, 1, 1) + timedelta(days=jday - 1)
+
+
+def scenario_info(scen_dir):
+    """Summary facts about a scenario from its input files."""
+    info = {}
+    hrus = _data_rows(os.path.join(scen_dir, "hru.con"))
+    if hrus:
+        info["hrus"] = len(hrus)
+        try:
+            names = open(os.path.join(scen_dir, "hru.con"),
+                         errors="replace").readlines()[1].split()
+            i = names.index("area")
+            info["area_ha"] = sum(float(t[i]) for t in hrus if len(t) > i)
+        except (ValueError, IndexError, OSError):
+            pass
+    sim = _data_rows(os.path.join(scen_dir, "time.sim"))
+    if sim and len(sim[0]) >= 4:
+        d0, y0, d1, y1 = (int(float(x)) for x in sim[0][:4])
+        info["start"] = _day_to_date(y0, d0, end=False)
+        info["end"] = _day_to_date(y1, d1, end=True)
+        info["years"] = y1 - y0 + 1
+        if len(sim[0]) >= 5:
+            step = int(float(sim[0][4]))
+            info["step"] = "daily" if step in (0, 1) else f"{1440 // step} min"
+    prt = _data_rows(os.path.join(scen_dir, "print.prt"))
+    if prt:
+        info["nyskip"] = int(float(prt[0][0]))
+    return info
+
+
+def summary_section(info):
+    if not info:
+        return ""
+    rows = []
+    if "hrus" in info:
+        rows.append(("HRUs", f"{info['hrus']:,}"))
+    if "area_ha" in info:
+        rows.append(("Area (sum of HRUs)", f"{info['area_ha']:,.2f} ha"))
+    if "start" in info:
+        rows.append(("Simulation period",
+                     f"{info['start']:%Y-%m-%d} to {info['end']:%Y-%m-%d} "
+                     f"({info['years']} years)"))
+    if info.get("nyskip"):
+        rows.append(("Warm-up years not printed", str(info["nyskip"])))
+    if "step" in info:
+        rows.append(("Time step", info["step"]))
+    return ("<h2 id=summary>Summary</h2><table>"
+            + "".join(f"<tr><th class=l>{esc(k)}</th><td class=l>{esc(v)}</td></tr>"
+                      for k, v in rows)
+            + "</table><p class=muted style='font-size:13px'>From the scenario's "
+              "<code>hru.con</code>, <code>time.sim</code> and <code>print.prt</code>.</p>")
+
+
+def scenario_page(sc, runs, sdata, smeta, releases, site, info=None):
     runs_ok = [r for r in runs if smeta.get(r["id"], {}).get("status") == "ok"]
     ref = runs_ok[0] if runs_ok else None
     img_dir = os.path.join(site, "img")
@@ -318,13 +406,15 @@ def scenario_page(sc, runs, sdata, smeta, releases, site):
                if any(c == cat for r in runs_ok for (c, _) in sdata[r["id"]])]
     jump = "".join(f"<a href='#{cat}'>{esc(label)}</a>" for cat, label in present)
 
-    b = [f"<nav><a href='index.html'>&larr; All scenarios</a></nav>",
-         f"<h1>Scenario {esc(sc)}</h1>",
-         f"<nav class=jump><a href='#runs'>Runs</a>{jump}</nav>",
-         "<h2 id=runs>Runs</h2><div class=scroll><table><tr><th class=l>Release</th>"
+    b = [f"<header class=bar><h1>Scenario {esc(sc)}</h1>"
+         f"<nav class=jump><a href='index.html'>&larr; All scenarios</a>"
+         f"{'<a href=#summary>Summary</a>' if info else ''}"
+         f"<a href='#runs'>Runs</a>{jump}</nav></header>",
+         summary_section(info),
+         "<h2 id=runs>Runs</h2><div class=scroll><table><tr><th class='l s1'>Release</th>"
          + "".join(f"<th>{c}</th>" for c in COMPILERS) + "</tr>"]
     for rel in releases:
-        b.append(f"<tr><td class=l>{esc(rel)}</td>"
+        b.append(f"<tr><td class='l s1'>{esc(rel)}</td>"
                  + "".join(status_cell(smeta.get(f"{rel}__{c}")) for c in COMPILERS)
                  + "</tr>")
     b.append("</table></div>")
@@ -337,7 +427,7 @@ def scenario_page(sc, runs, sdata, smeta, releases, site):
 
     if not runs_ok:
         b.append("<p class=bad>No run of this scenario finished, so there are no statistics.</p>")
-        return page(f"SWAT+ tests: {sc}", "".join(b))
+        return page(f"{TITLE}: {sc}", "".join(b))
 
     b.append(f"<p class=muted>Average-annual values. {diff_note(ref)} "
              f"Solid lines and plain bars are GNU builds, dashed lines and hatched bars Intel (ifx). "
@@ -350,7 +440,7 @@ def scenario_page(sc, runs, sdata, smeta, releases, site):
         if not variables:
             continue
         b.append(f"<h2 id={cat}>{esc(label)}</h2>")
-        b.append("<div class=scroll><table><tr><th class=l>Variable</th><th class=l>Unit</th>"
+        b.append("<div class=scroll><table><tr><th class='l s1'>Variable</th><th class='l s2'>Unit</th>"
                  + run_header(runs_ok) + "</tr>")
         for var in variables:
             b.append(aa_row(cat, var, runs_ok, sdata, ref))
@@ -374,11 +464,12 @@ def scenario_page(sc, runs, sdata, smeta, releases, site):
             fn = f"{sc}_{cat}_yearly.png"
             plot_series(os.path.join(img_dir, fn), cat, series, runs_ok, sdata, releases)
             b.append(f"<h3>Yearly values</h3><img src='img/{fn}' alt='{esc(label)} yearly time series'>")
-    return page(f"SWAT+ tests: {sc}", "".join(b))
+    return page(f"{TITLE}: {sc}", "".join(b))
 
 
 def main():
     results_dir, releases_json, site = sys.argv[1:4]
+    scenarios_dir = sys.argv[4] if len(sys.argv) > 4 else "scenarios"
     releases = json.load(open(releases_json))
     runs, data, meta = load(results_dir, releases)
     shutil.rmtree(site, ignore_errors=True)
@@ -387,7 +478,8 @@ def main():
     scenarios = sorted(set(meta))
     for sc in scenarios:
         with open(os.path.join(site, f"{sc}.html"), "w") as f:
-            f.write(scenario_page(sc, runs, data[sc], meta[sc], releases, site))
+            f.write(scenario_page(sc, runs, data[sc], meta[sc], releases, site,
+                                  scenario_info(os.path.join(scenarios_dir, sc))))
 
     # all values in one CSV for download
     with open(os.path.join(site, "data", "metrics.csv"), "w", newline="") as f:
@@ -405,18 +497,19 @@ def main():
         json.dump({sc: {k: {kk: vv for kk, vv in m.items() if kk != "log_tail"}
                         for k, m in meta[sc].items()} for sc in scenarios}, f, indent=1)
 
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    # Mountain Time (MST/MDT), where the SWAT+ team works
+    now = datetime.now(ZoneInfo("America/Denver")).strftime("%Y-%m-%d %H:%M %Z")
     repo = os.environ.get("SWATPLUS_REPO", "csu-owsi/swatplus")
     run_url = os.environ.get("RUN_URL", "")
-    b = ["<h1>SWAT+ release tests</h1>",
+    b = [f"<h1>{esc(TITLE)}</h1>",
          f"<p class=muted>Linux builds (GNU and Intel ifx) of the last {len(releases)} releases of "
          f"<a href='https://github.com/{esc(repo)}/releases'>{esc(repo)}</a>, run against every "
          f"scenario in <code>scenarios/</code>. Generated {now}"
          + (f" by <a href='{esc(run_url)}'>this workflow run</a>" if run_url else "") + ".</p>",
-         "<h2>Run status</h2><div class=scroll><table><tr><th class=l>Scenario</th>"
+         "<h2>Run status</h2><div class=scroll><table><tr><th class='l s1'>Scenario</th>"
          + run_header(runs) + "</tr>"]
     for sc in scenarios:
-        b.append(f"<tr><td class=l><a href='{esc(sc)}.html'>{esc(sc)}</a></td>"
+        b.append(f"<tr><td class='l s1'><a href='{esc(sc)}.html'>{esc(sc)}</a></td>"
                  + "".join(status_cell(meta[sc].get(r["id"])) if r["available"]
                            else "<td class=muted>no build</td>" for r in runs) + "</tr>")
     b.append("</table></div>")
@@ -434,7 +527,7 @@ def main():
         b.append(f"<h3><a href='{esc(sc)}.html'>{esc(sc)}</a></h3>"
                  f"<p class=muted style='font-size:13px'>{diff_note(ok[0])}</p>"
                  "<div class=scroll><table>"
-                 "<tr><th class=l>Variable</th><th class=l>Unit</th>" + run_header(ok) + "</tr>")
+                 "<tr><th class='l s1'>Variable</th><th class='l s2'>Unit</th>" + run_header(ok) + "</tr>")
         for cat, var in keys:
             if any("aa" in data[sc][r["id"]].get((cat, var), {}) for r in ok):
                 b.append(aa_row(cat, var, ok, data[sc], ok[0]))
@@ -444,7 +537,7 @@ def main():
              "average-annual values) · <a href='data/runs.json'>runs.json</a> (run status "
              "and runtimes)</p>")
     with open(os.path.join(site, "index.html"), "w") as f:
-        f.write(page("SWAT+ release tests", "".join(b)))
+        f.write(page(TITLE, "".join(b)))
     print(f"report written to {site} ({len(scenarios)} scenarios, {len(runs)} runs)")
 
 
