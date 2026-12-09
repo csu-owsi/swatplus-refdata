@@ -239,6 +239,9 @@ th{background:var(--head);font-weight:600}td.l,th.l{text-align:left}
 td.d-warn{background:var(--warnbg)}td.d-bad{background:var(--badbg)}
 .diff{display:block;font-size:11px;color:var(--muted)}
 img{max-width:100%;height:auto}nav a{margin-right:1em}
+nav.jump{position:sticky;top:0;z-index:1;background:var(--bg);padding:6px 0;
+border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:4px 0}
+h2{scroll-margin-top:48px}
 details pre{font-size:12px;background:var(--head);padding:8px;overflow-x:auto}
 """
 
@@ -310,9 +313,15 @@ def scenario_page(sc, runs, sdata, smeta, releases, site):
     img_dir = os.path.join(site, "img")
     os.makedirs(img_dir, exist_ok=True)
 
+    # jump links to the sections that this page will have
+    present = [(cat, label) for cat, label in CATEGORIES
+               if any(c == cat for r in runs_ok for (c, _) in sdata[r["id"]])]
+    jump = "".join(f"<a href='#{cat}'>{esc(label)}</a>" for cat, label in present)
+
     b = [f"<nav><a href='index.html'>&larr; All scenarios</a></nav>",
          f"<h1>Scenario {esc(sc)}</h1>",
-         "<h2>Runs</h2><div class=scroll><table><tr><th class=l>Release</th>"
+         f"<nav class=jump><a href='#runs'>Runs</a>{jump}</nav>",
+         "<h2 id=runs>Runs</h2><div class=scroll><table><tr><th class=l>Release</th>"
          + "".join(f"<th>{c}</th>" for c in COMPILERS) + "</tr>"]
     for rel in releases:
         b.append(f"<tr><td class=l>{esc(rel)}</td>"
